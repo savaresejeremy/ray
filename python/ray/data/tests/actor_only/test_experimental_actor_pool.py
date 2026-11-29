@@ -2420,6 +2420,32 @@ def test_queued_inputs_rerank_when_upstream_drain_changes():
     assert consumer._bundle_queue.peek_next() is backlog[0]
 
 
+def test_queued_inputs_serve_draining_actors_one_at_a_time():
+    """Interleaved outputs of two equally urgent draining actors are served
+    grouped by actor, fewest remaining first, so the first actor is released
+    without waiting on the second."""
+    upstream_drain = {
+        "a": DrainPriority(
+            tier=DrainTier.NO_DEADLINE, remaining_outputs=3, actor_id="a"
+        ),
+        "b": DrainPriority(
+            tier=DrainTier.NO_DEADLINE, remaining_outputs=2, actor_id="b"
+        ),
+    }
+    consumer, _, bank = _consumer_of(upstream_drain)
+    consumer._sync_draining_priorities()
+    producer_of = {}
+    for producer in ["a", "b", "a", "b", "a"]:
+        bundle = _bundle_from(bank, producer)
+        producer_of[id(bundle)] = producer
+        consumer._bundle_queue.add(bundle)
+
+    served = []
+    while consumer._bundle_queue.has_next():
+        served.append(producer_of[id(consumer._bundle_queue.get_next())])
+    assert served == ["b", "b", "a", "a", "a"]
+
+
 def test_slot_usage_counts_output_backpressured_actors_whole():
     """Serving (IDLE / ACTIVE) actors' slots: an output-backpressured actor
     contributes all its slots to obp (and its held tasks to obp_busy_slots),

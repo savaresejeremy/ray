@@ -175,12 +175,29 @@ class DrainTier(IntEnum):
 class DrainPriority(NamedTuple):
     """How soon a draining actor's outputs should be consumed; smaller is
     sooner. Downstream operators dispatch the input bundles holding these
-    outputs in this order, so the actor is released sooner."""
+    outputs in this order, so the actor is released sooner.
+
+    Fields compare in order. Within a tier and deadline, the rest form a
+    strict total order, shortest remaining first: downstream consumes one
+    actor's outputs at a time, so actors release one by one. Equal priorities
+    would interleave their outputs, and every actor would release only once
+    the last of them is consumed.
+    """
 
     tier: DrainTier
     # When the actor's node goes away (seconds since the epoch), or inf.
     # Earliest deadline first within ``DrainTier.DEADLINE``.
     deadline_s: float = float("inf")
+    # Tasks the actor still has in flight. An actor is not released until they
+    # finish, so fewer tasks rank first: one with none is released once its
+    # outputs are consumed, and one with fewer is likely to finish sooner.
+    tasks_in_flight: int = 0
+    # Output blocks the actor still holds, when the priorities were last
+    # computed. The count of the actor ranked first only drops while its
+    # outputs are consumed, so it stays first until it is released.
+    remaining_outputs: int = 0
+    # Breaks the remaining ties so no two draining actors rank equal.
+    actor_id: ActorId = ""
 
 
 NOT_DRAINING = DrainPriority(tier=DrainTier.NOT_DRAINING)

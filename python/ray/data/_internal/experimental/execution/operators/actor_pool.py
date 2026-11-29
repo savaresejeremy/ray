@@ -27,7 +27,7 @@
   (``_is_fully_drained``), at which point ``process_draining_actors`` tears it
   down. A drain can end early (the actor died) or be cancelled by an upscale
   reclaim. ``draining_generation`` lets the operator cheaply detect changes to
-  the draining set.
+  the draining set and its drain priorities.
 
 - **Death**: actors are never restarted by Ray core (``max_restarts=0``). A
   dead actor is released like any other; the sizer places its replacement and
@@ -704,6 +704,10 @@ class _ExperimentalActorPool(AutoscalingActorPool):
             # last task keeps its status; it is not schedulable.
             if state.status is ActorStatus.ACTIVE:
                 self._set_status(state, ActorStatus.IDLE)
+        if state.status is ActorStatus.DRAINING:
+            # Its drain priority changed (one task fewer in flight), so
+            # downstream operators re-rank.
+            self.draining_generation += 1
         self._update_busy_slots(state)
 
         # Reconcile both heaps: the completed task decreased
@@ -1355,11 +1359,19 @@ class _ExperimentalActorPool(AutoscalingActorPool):
     def drain_priorities(self) -> Dict[ActorId, DrainPriority]:
         """Drain priority of each draining actor (marked draining, not yet
         released), by logical id. Downstream operators rank their queued
-        inputs by it."""
-        return {
-            self._running_actors[actor].actor_id: info.priority
-            for actor, info in self._draining_actors.items()
-        }
+        inputs by it.
+
+        Within a tier, actors rank by fewest tasks in flight, then fewest
+        outstanding output blocks, then actor id (see ``DrainPriority``)."""
+        priorities: Dict[ActorId, DrainPriority] = {}
+        for actor, info in self._draining_actors.items():
+            state = self._running_actors[actor]
+            priorities[state.actor_id] = info.priority._replace(
+                tasks_in_flight=state.num_tasks_in_flight,
+                remaining_outputs=self._num_outstanding_outputs(state),
+                actor_id=state.actor_id,
+            )
+        return priorities
 
     def reclaim_draining_actors(self, *, limit: int) -> int:
         """Reclaim up to ``limit`` draining actors back into the running pool
